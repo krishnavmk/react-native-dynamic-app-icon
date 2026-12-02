@@ -12,53 +12,35 @@ export interface Spec extends TurboModule {
   hideSplash(): Promise<void>;
 }
 
-declare const global: any;
+const TurboModuleInstance = TurboModuleRegistry.get<Spec>('DynamicAppIcon');
+
+let cachedModule: Spec | null | undefined;
 
 const getNativeModule = (): Spec | null => {
-  const candidateNames = ['DynamicAppIcon', 'RNDynamicAppIcon', 'DynamicBranding', 'RNDynamicBranding'];
+  if (cachedModule !== undefined) {
+    return cachedModule;
+  }
+
+  if (TurboModuleInstance) {
+    cachedModule = TurboModuleInstance;
+    return cachedModule;
+  }
+
+  const candidateNames = ['DynamicAppIcon', 'RNDynamicAppIcon'];
 
   for (const name of candidateNames) {
     try {
       if (NativeModules && NativeModules[name]) {
-        const mod = NativeModules[name] as Spec;
-        console.log(`[NativeDynamicAppIcon] Found via NativeModules.${name}:`, Object.keys(mod));
-        return mod;
-      }
-    } catch {}
-
-    try {
-      if (TurboModuleRegistry.get) {
-        const turbo = TurboModuleRegistry.get<Spec>(name);
-        if (turbo) {
-          console.log(`[NativeDynamicAppIcon] Found via TurboModuleRegistry.${name}:`, Object.keys(turbo));
-          return turbo;
-        }
-      }
-    } catch {}
-
-    try {
-      if (typeof global !== 'undefined' && global.__turboModuleProxy) {
-        const mod = global.__turboModuleProxy(name);
-        if (mod) {
-          console.log(`[NativeDynamicAppIcon] Found via __turboModuleProxy.${name}:`, Object.keys(mod));
-          return mod as Spec;
-        }
-      }
-    } catch {}
-
-    try {
-      const { requireNativeModule } = require('expo-modules-core');
-      if (typeof requireNativeModule === 'function') {
-        const mod = requireNativeModule(name);
-        if (mod) {
-          console.log(`[NativeDynamicAppIcon] Found via requireNativeModule.${name}:`, Object.keys(mod));
-          return mod as Spec;
-        }
+        cachedModule = NativeModules[name] as Spec;
+        return cachedModule;
       }
     } catch {}
   }
 
-  console.warn('[NativeDynamicAppIcon] No candidate native module resolved');
+  if (typeof __DEV__ !== 'undefined' && __DEV__) {
+    console.warn('[NativeDynamicAppIcon] Native module DynamicAppIcon could not be resolved.');
+  }
+  cachedModule = null;
   return null;
 };
 
@@ -68,7 +50,6 @@ const safeDynamicAppIcon: Spec = {
     if (mod && typeof mod.changeIcon === 'function') {
       return mod.changeIcon(iconName);
     }
-    console.warn('[DynamicAppIcon] changeIcon method missing on resolved native module');
     return false;
   },
   restoreDefaultIcon: async () => {
@@ -76,7 +57,6 @@ const safeDynamicAppIcon: Spec = {
     if (mod && typeof mod.restoreDefaultIcon === 'function') {
       return mod.restoreDefaultIcon();
     }
-    console.warn('[DynamicAppIcon] restoreDefaultIcon method missing on resolved native module');
     return false;
   },
   getCurrentIcon: async () => {
@@ -84,7 +64,6 @@ const safeDynamicAppIcon: Spec = {
     if (mod && typeof mod.getCurrentIcon === 'function') {
       return mod.getCurrentIcon();
     }
-    console.warn('[DynamicAppIcon] getCurrentIcon method missing on resolved native module');
     return 'Default';
   },
   showSplash: async (configStr: string) => {

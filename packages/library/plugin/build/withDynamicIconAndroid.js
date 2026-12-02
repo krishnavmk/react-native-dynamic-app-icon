@@ -37,6 +37,7 @@ exports.withDynamicIconAndroid = void 0;
 const config_plugins_1 = require("@expo/config-plugins");
 const fs = __importStar(require("fs"));
 const path = __importStar(require("path"));
+const META_ICON_NAME = 'com.dynamicappicon.ICON_NAME';
 const hasAction = (intentFilter, actionName) => intentFilter.action?.some((entry) => entry.$?.['android:name'] === actionName) ?? false;
 const hasCategory = (intentFilter, categoryName) => intentFilter.category?.some((entry) => entry.$?.['android:name'] === categoryName) ?? false;
 function ensureDefaultMainIntentFilter(activity) {
@@ -68,56 +69,83 @@ function removeLauncherCategoryFromMainActivity(activity) {
     })
         .filter((intentFilter) => (intentFilter.category?.length ?? 0) > 0);
 }
-const withDynamicIconAndroid = (config, { icons }) => {
+function isManagedAlias(alias, managedNames) {
+    const name = alias.$?.['android:name'] ?? '';
+    if (managedNames.has(name)) {
+        return true;
+    }
+    const metaData = alias['meta-data'] ?? [];
+    return metaData.some((entry) => entry.$?.['android:name'] === META_ICON_NAME);
+}
+const withDynamicIconAndroid = (config, props = {}) => {
+    const rawIcons = Array.isArray(props?.icons) ? props.icons : [];
+    const icons = Array.from(new Set(rawIcons
+        .map((icon) => icon.trim())
+        .filter((icon) => icon.length > 0 && icon.toLowerCase() !== 'default')));
     config = (0, config_plugins_1.withDangerousMod)(config, [
         'android',
-        async (config) => {
-            const projectRoot = config.modRequest.projectRoot;
+        async (modConfig) => {
+            const projectRoot = modConfig.modRequest.projectRoot;
             const drawableDir = path.join(projectRoot, 'android', 'app', 'src', 'main', 'res', 'drawable');
             if (!fs.existsSync(drawableDir)) {
                 fs.mkdirSync(drawableDir, { recursive: true });
             }
+            const assetsDir = path.join(projectRoot, 'assets');
             for (const icon of icons) {
-                const assetsDir = path.join(projectRoot, 'assets');
                 const pngPath = path.join(assetsDir, `${icon}.png`);
-                const jpgPath = path.join(assetsDir, `${icon}.jpg`);
                 const targetPath = path.join(drawableDir, `${icon}.png`);
                 if (fs.existsSync(pngPath)) {
                     fs.copyFileSync(pngPath, targetPath);
                 }
-                else if (fs.existsSync(jpgPath)) {
-                    fs.copyFileSync(jpgPath, targetPath);
+                else {
+                    const jpgPath = path.join(assetsDir, `${icon}.jpg`);
+                    if (fs.existsSync(jpgPath)) {
+                        console.warn(`[withDynamicIconAndroid] Found "${icon}.jpg" in assets/, but Android drawable resources require PNG or WebP. Please convert "${icon}.jpg" to "${icon}.png".`);
+                    }
                 }
             }
-            return config;
+            return modConfig;
         },
     ]);
-    return (0, config_plugins_1.withAndroidManifest)(config, async (config) => {
-        const mainApplication = config.modResults.manifest.application?.[0];
-        if (!mainApplication)
-            return config;
-        const packageName = config.modResults.manifest.$?.package || config.android?.package;
-        if (!packageName)
-            return config;
-        // 1. Give host MainActivity a DEFAULT category MAIN intent-filter so ADB am start succeeds while OS launcher uses activity-aliases
+    return (0, config_plugins_1.withAndroidManifest)(config, async (modConfig) => {
+        const mainApplication = modConfig.modResults.manifest.application?.[0];
+        if (!mainApplication) {
+            return modConfig;
+        }
+        const packageName = modConfig.modResults.manifest.$?.package || modConfig.android?.package;
+        if (!packageName) {
+            return modConfig;
+        }
         const activities = (mainApplication.activity || []);
-        const mainActivity = activities.find((act) => act.$?.['android:name'] === '.MainActivity' || act.$?.['android:name'] === `${packageName}.MainActivity`);
+        const targetActivityName = props?.mainActivity || '.MainActivity';
+        const mainActivity = activities.find((act) => act.$?.['android:name'] === targetActivityName ||
+            act.$?.['android:name'] === `${packageName}.${targetActivityName.replace(/^\./, '')}`) ||
+            activities.find((act) => act['intent-filter']?.some((f) => hasAction(f, 'android.intent.action.MAIN') &&
+                hasCategory(f, 'android.intent.category.LAUNCHER')));
         if (mainActivity) {
             removeLauncherCategoryFromMainActivity(mainActivity);
             ensureDefaultMainIntentFilter(mainActivity);
         }
-        const firstIcon = icons[0] || 'apple';
-        const resourceNameForIcon = (icon) => (icon === 'default' ? 'app_default' : icon);
-        // 2. Default activity alias (ENABLED by default)
+        const resolvedTargetActivity = mainActivity?.$?.['android:name'] || targetActivityName;
+        const defaultIconRef = mainApplication.$?.['android:icon'] || '@mipmap/ic_launcher';
+        const defaultRoundIconRef = mainApplication.$?.['android:roundIcon'] || defaultIconRef;
         const defaultAlias = {
             $: {
                 'android:name': `${packageName}.MainActivityDefault`,
                 'android:enabled': 'true',
                 'android:exported': 'true',
-                'android:icon': `@drawable/${resourceNameForIcon(firstIcon)}`,
-                'android:roundIcon': `@drawable/${resourceNameForIcon(firstIcon)}`,
-                'android:targetActivity': '.MainActivity',
+                'android:icon': defaultIconRef,
+                'android:roundIcon': defaultRoundIconRef,
+                'android:targetActivity': resolvedTargetActivity,
             },
+            'meta-data': [
+                {
+                    $: {
+                        'android:name': META_ICON_NAME,
+                        'android:value': 'Default',
+                    },
+                },
+            ],
             'intent-filter': [
                 {
                     action: [{ $: { 'android:name': 'android.intent.action.MAIN' } }],
@@ -125,31 +153,43 @@ const withDynamicIconAndroid = (config, { icons }) => {
                 },
             ],
         };
-        // 3. Alternate activity aliases (DISABLED by default)
-        const aliases = icons.map(icon => {
-            const resourceName = resourceNameForIcon(icon);
-            return {
-                $: {
-                    'android:name': `${packageName}.MainActivity${icon}`,
-                    'android:enabled': 'false',
-                    'android:exported': 'true',
-                    'android:icon': `@drawable/${resourceName}`,
-                    'android:roundIcon': `@drawable/${resourceName}`,
-                    'android:targetActivity': '.MainActivity',
-                },
-                'intent-filter': [
-                    {
-                        action: [{ $: { 'android:name': 'android.intent.action.MAIN' } }],
-                        category: [{ $: { 'android:name': 'android.intent.category.LAUNCHER' } }],
+        const aliases = icons.map((icon) => ({
+            $: {
+                'android:name': `${packageName}.MainActivity${icon}`,
+                'android:enabled': 'false',
+                'android:exported': 'true',
+                'android:icon': `@drawable/${icon}`,
+                'android:roundIcon': `@drawable/${icon}`,
+                'android:targetActivity': resolvedTargetActivity,
+            },
+            'meta-data': [
+                {
+                    $: {
+                        'android:name': META_ICON_NAME,
+                        'android:value': icon,
                     },
-                ],
-            };
-        });
+                },
+            ],
+            'intent-filter': [
+                {
+                    action: [{ $: { 'android:name': 'android.intent.action.MAIN' } }],
+                    category: [{ $: { 'android:name': 'android.intent.category.LAUNCHER' } }],
+                },
+            ],
+        }));
+        const managedNames = new Set([
+            `${packageName}.MainActivityDefault`,
+            ...icons.map((icon) => `${packageName}.MainActivity${icon}`),
+        ]);
+        const existingAliases = (mainApplication['activity-alias'] ||
+            []);
+        const preservedAliases = existingAliases.filter((alias) => !isManagedAlias(alias, managedNames));
         mainApplication['activity-alias'] = [
+            ...preservedAliases,
             defaultAlias,
             ...aliases,
         ];
-        return config;
+        return modConfig;
     });
 };
 exports.withDynamicIconAndroid = withDynamicIconAndroid;

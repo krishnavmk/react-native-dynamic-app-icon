@@ -2,14 +2,19 @@ import { ConfigPlugin, withPlugins } from '@expo/config-plugins';
 import { withDynamicIconAndroid } from './withDynamicIconAndroid';
 import { withDynamicIconIOS } from './withDynamicIconIOS';
 
-interface Props {
-  icons: string[];
+export interface DynamicAppIconPluginProps {
+  icons?: string[];
+  mainActivity?: string;
 }
 
-export const withDynamicAppIcon: ConfigPlugin<Props> = (config, props) => {
+export const withDynamicAppIcon: ConfigPlugin<DynamicAppIconPluginProps | void> = (
+  config,
+  props = {}
+) => {
+  const normalizedProps: DynamicAppIconPluginProps = props ?? {};
   return withPlugins(config, [
-    [withDynamicIconAndroid, props],
-    [withDynamicIconIOS, props],
+    [withDynamicIconAndroid, normalizedProps],
+    [withDynamicIconIOS, normalizedProps],
   ]);
 };
 

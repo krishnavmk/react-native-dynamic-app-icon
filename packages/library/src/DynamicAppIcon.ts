@@ -6,8 +6,6 @@ import { SplashConfig, BrandConfig, AssetDownloadResult } from './types';
 
 export class DynamicAppIcon {
   static async initialize(): Promise<void> {
-    console.log(`[DynamicAppIcon] Initializing @krishnavm/react-native-dynamic-app-icon...`);
-    // Restore persisted brand config and theme from storage
     await Promise.all([
       AppIconManager.restoreBrand(),
       ThemeManager.restoreTheme(),

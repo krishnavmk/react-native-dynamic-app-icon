@@ -37,66 +37,93 @@ exports.withDynamicIconIOS = void 0;
 const config_plugins_1 = require("@expo/config-plugins");
 const fs = __importStar(require("fs"));
 const path = __importStar(require("path"));
-const withDynamicIconIOS = (config, { icons }) => {
-    // 1. Update Info.plist - only inject alternate icons, preserve everything else
-    config = (0, config_plugins_1.withInfoPlist)(config, (config) => {
-        const alternateIcons = {};
-        icons.forEach(icon => {
-            alternateIcons[icon] = {
+const withDynamicIconIOS = (config, props = {}) => {
+    const rawIcons = Array.isArray(props?.icons) ? props.icons : [];
+    const icons = Array.from(new Set(rawIcons
+        .map((icon) => icon.trim())
+        .filter((icon) => icon.length > 0 && icon.toLowerCase() !== 'default')));
+    // 1. Update Info.plist - merge alternate icons into CFBundleIcons & CFBundleIcons~ipad
+    config = (0, config_plugins_1.withInfoPlist)(config, (modConfig) => {
+        const newAlternateIcons = {};
+        for (const icon of icons) {
+            newAlternateIcons[icon] = {
                 CFBundleIconFiles: [icon],
-                UIPrerenderedIcon: false
+                UIPrerenderedIcon: false,
             };
-        });
-        // Merge into existing CFBundleIcons, but if CFBundlePrimaryIcon is missing, we MUST define it
-        // otherwise iOS will show a blank primary icon when CFBundleIcons is declared.
-        const existing = config.modResults.CFBundleIcons || {};
-        const primaryIcon = existing.CFBundlePrimaryIcon || {
-            CFBundleIconFiles: ['AppIcon'],
-            UIPrerenderedIcon: false
+        }
+        const mergeBundleIcons = (existingKey) => {
+            const existing = modConfig.modResults[existingKey] || {};
+            const primaryIcon = existing.CFBundlePrimaryIcon || {
+                CFBundleIconFiles: ['AppIcon'],
+                UIPrerenderedIcon: false,
+            };
+            const existingAlternates = existing.CFBundleAlternateIcons || {};
+            modConfig.modResults[existingKey] = {
+                ...existing,
+                CFBundlePrimaryIcon: primaryIcon,
+                CFBundleAlternateIcons: {
+                    ...existingAlternates,
+                    ...newAlternateIcons,
+                },
+            };
         };
-        config.modResults.CFBundleIcons = {
-            ...existing,
-            CFBundlePrimaryIcon: primaryIcon,
-            CFBundleAlternateIcons: alternateIcons,
-        };
-        return config;
+        mergeBundleIcons('CFBundleIcons');
+        mergeBundleIcons('CFBundleIcons~ipad');
+        return modConfig;
     });
     // 2. Copy image files to ios project directory
     config = (0, config_plugins_1.withDangerousMod)(config, [
         'ios',
-        async (config) => {
-            const projectRoot = config.modRequest.projectRoot;
-            const projectName = config.modRequest.projectName || config.name;
-            const iosRoot = path.join(projectRoot, 'ios', projectName);
-            icons.forEach(icon => {
-                const assetsDir = path.join(projectRoot, 'assets');
+        async (modConfig) => {
+            const projectRoot = modConfig.modRequest.projectRoot;
+            let iosRoot;
+            try {
+                iosRoot = config_plugins_1.IOSConfig.Paths.getSourceRoot(projectRoot);
+            }
+            catch {
+                const projectName = modConfig.modRequest.projectName || modConfig.name || 'App';
+                iosRoot = path.join(projectRoot, 'ios', projectName);
+            }
+            if (!fs.existsSync(iosRoot)) {
+                fs.mkdirSync(iosRoot, { recursive: true });
+            }
+            const assetsDir = path.join(projectRoot, 'assets');
+            for (const icon of icons) {
                 const pngPath = path.join(assetsDir, `${icon}.png`);
                 if (fs.existsSync(pngPath)) {
-                    // Provide @2x and @3x copies as well, required by iOS for alternate icons to avoid "Resource temporarily unavailable"
                     fs.copyFileSync(pngPath, path.join(iosRoot, `${icon}.png`));
                     fs.copyFileSync(pngPath, path.join(iosRoot, `${icon}@2x.png`));
                     fs.copyFileSync(pngPath, path.join(iosRoot, `${icon}@3x.png`));
                 }
-            });
-            return config;
-        }
+            }
+            return modConfig;
+        },
     ]);
-    // 3. Add to Xcode project so they are bundled
-    config = (0, config_plugins_1.withXcodeProject)(config, (config) => {
-        const projectName = config.modRequest.projectName || config.name;
-        const project = config.modResults;
-        icons.forEach(icon => {
-            ['', '@2x', '@3x'].forEach(suffix => {
-                const iconPath = path.join(projectName, `${icon}${suffix}.png`);
-                config_plugins_1.IOSConfig.XcodeUtils.addResourceFileToGroup({
-                    filepath: iconPath,
-                    groupName: projectName,
-                    project,
-                    isBuildFile: true,
-                });
-            });
-        });
-        return config;
+    // 3. Add to Xcode project so they are bundled (deduplicated for repeated prebuilds)
+    config = (0, config_plugins_1.withXcodeProject)(config, (modConfig) => {
+        const projectName = modConfig.modRequest.projectName ||
+            config_plugins_1.IOSConfig.XcodeUtils.getProjectName(modConfig.modRequest.projectRoot) ||
+            modConfig.name;
+        const project = modConfig.modResults;
+        const fileRefs = project.pbxFileReferenceSection() || {};
+        const existingPaths = new Set(Object.values(fileRefs)
+            .filter((ref) => typeof ref === 'object' && ref !== null)
+            .map((ref) => (ref.path ? ref.path.replace(/^"|"$/g, '') : '')));
+        for (const icon of icons) {
+            for (const suffix of ['', '@2x', '@3x']) {
+                const fileName = `${icon}${suffix}.png`;
+                const iconPath = path.join(projectName, fileName);
+                if (!existingPaths.has(iconPath) && !existingPaths.has(fileName)) {
+                    config_plugins_1.IOSConfig.XcodeUtils.addResourceFileToGroup({
+                        filepath: iconPath,
+                        groupName: projectName,
+                        project,
+                        isBuildFile: true,
+                    });
+                }
+            }
+        }
+        return modConfig;
     });
     return config;
 };

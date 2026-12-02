@@ -7,12 +7,13 @@ Pod::Spec.new do |s|
   s.name         = "react-native-dynamic-app-icon"
   s.version      = package["version"]
   s.summary      = package["description"]
-  s.homepage     = package["homepage"] || "https://github.com/dynamic-branding"
+  s.homepage     = package["homepage"] || "https://github.com/krishnavmk/react-native-dynamic-app-icon"
   s.license      = package["license"]
   s.authors      = package["author"]
 
-  s.platforms    = { :ios => "13.0" }
-  s.source       = { :git => "https://github.com/dynamic-branding.git", :tag => "#{s.version}" }
+  s.platforms    = { :ios => min_ios_version_supported } if respond_to?(:min_ios_version_supported, true)
+  s.platforms    = { :ios => "15.1" } unless respond_to?(:min_ios_version_supported, true)
+  s.source       = { :git => "https://github.com/krishnavmk/react-native-dynamic-app-icon.git", :tag => "v#{s.version}" }
 
   s.source_files = "ios/**/*.{h,m,mm,swift}"
 
@@ -20,5 +21,13 @@ Pod::Spec.new do |s|
     install_modules_dependencies(s)
   else
     s.dependency "React-Core"
+    if ENV['RCT_NEW_ARCH_ENABLED'] == '1'
+      s.compiler_flags = folly_compiler_flags + " -DRCT_NEW_ARCH_ENABLED=1"
+      s.dependency "React-Codegen"
+      s.dependency "RCT-Folly"
+      s.dependency "RCTRequired"
+      s.dependency "RCTTypeSafety"
+      s.dependency "ReactCommon/turbomodule/core"
+    end
   end
 end

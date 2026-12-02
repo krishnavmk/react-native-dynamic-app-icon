@@ -1,14 +1,16 @@
 import { SplashConfig } from './types';
 import NativeDynamicAppIcon from './NativeDynamicAppIcon';
 
+/**
+ * @deprecated Native splash APIs are no-op compatibility placeholders.
+ * Use the <DynamicSplashScreen /> React component for in-app animated splash overlays.
+ */
 export class SplashManager {
   static async showSplash(config: SplashConfig): Promise<void> {
-    console.log(`[SplashManager] Showing splash screen with config:`, config);
     return NativeDynamicAppIcon.showSplash(JSON.stringify(config));
   }
 
   static async hideSplash(): Promise<void> {
-    console.log(`[SplashManager] Hiding splash screen`);
     return NativeDynamicAppIcon.hideSplash();
   }
 }

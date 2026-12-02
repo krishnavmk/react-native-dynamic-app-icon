@@ -1,9 +1,11 @@
+import type { ImageSourcePropType } from 'react-native';
+
 export interface AppIconConfig {
   iconName: string;
 }
 
 export interface SplashConfig {
-  logo?: string;
+  logo?: string | ImageSourcePropType;
   background?: string;
   title?: string;
   subtitle?: string;

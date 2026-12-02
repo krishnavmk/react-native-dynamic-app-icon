@@ -2,7 +2,7 @@ import { Storage } from './Storage';
 
 export type ThemeMode = 'light' | 'dark' | 'auto';
 
-const THEME_STORAGE_KEY = '@dynamic_branding_theme_mode';
+const THEME_STORAGE_KEY = '@krishnavm/dynamic_app_icon/theme_mode';
 
 export class ThemeManager {
   private static currentMode: ThemeMode = 'auto';
@@ -15,7 +15,6 @@ export class ThemeManager {
   }
 
   static async setTheme(mode: ThemeMode): Promise<void> {
-    console.log(`[ThemeManager] Setting theme mode to: ${mode}`);
     this.currentMode = mode;
     await Storage.setItem(THEME_STORAGE_KEY, mode);
   }

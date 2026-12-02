@@ -5,12 +5,15 @@
 
 RCT_EXPORT_MODULE(DynamicAppIcon)
 
+static NSUInteger sCurrentRequestToken = 0;
+
 /**
  * setAlternateIconName: on the iOS Simulator sporadically returns
  * "Resource temporarily unavailable" (EAGAIN / error code 11).
- * This is a known Apple bug — the fix is to retry with a short delay.
+ * Retry with a short delay up to kMaxAttempts, unless superseded by a newer request.
  */
 + (void)setIconName:(NSString * _Nullable)iconName
+              token:(NSUInteger)token
             attempt:(int)attempt
            resolver:(RCTPromiseResolveBlock)resolve
            rejecter:(RCTPromiseRejectBlock)reject
@@ -18,14 +21,24 @@ RCT_EXPORT_MODULE(DynamicAppIcon)
     static const int kMaxAttempts = 5;
     static const double kRetryDelaySeconds = 0.35;
 
+    if (token != sCurrentRequestToken) {
+        reject(@"ICON_CHANGE_SUPERSEDED", @"Icon change was superseded by a newer request.", nil);
+        return;
+    }
+
     [UIApplication.sharedApplication setAlternateIconName:iconName completionHandler:^(NSError *error) {
+        if (token != sCurrentRequestToken) {
+            reject(@"ICON_CHANGE_SUPERSEDED", @"Icon change was superseded by a newer request.", nil);
+            return;
+        }
+
         if (!error) {
             resolve(@(YES));
             return;
         }
 
         // EAGAIN = 11 — "Resource temporarily unavailable", simulator-only transient error
-        BOOL isTransient = (error.domain == NSPOSIXErrorDomain && error.code == 11)
+        BOOL isTransient = ([error.domain isEqualToString:NSPOSIXErrorDomain] && error.code == 11)
                          || [error.localizedDescription containsString:@"Resource temporarily unavailable"];
 
         if (isTransient && attempt < kMaxAttempts) {
@@ -35,9 +48,10 @@ RCT_EXPORT_MODULE(DynamicAppIcon)
                 ^{
                     RCTLogInfo(@"[DynamicAppIcon] Retrying setAlternateIconName (attempt %d/%d)", attempt + 1, kMaxAttempts);
                     [DynamicAppIcon setIconName:iconName
-                                       attempt:attempt + 1
-                                      resolver:resolve
-                                      rejecter:reject];
+                                          token:token
+                                        attempt:attempt + 1
+                                       resolver:resolve
+                                       rejecter:reject];
                 }
             );
         } else {
@@ -46,9 +60,9 @@ RCT_EXPORT_MODULE(DynamicAppIcon)
     }];
 }
 
-RCT_EXPORT_METHOD(changeIcon:(NSString *)iconName
-                  resolver:(RCTPromiseResolveBlock)resolve
-                  rejecter:(RCTPromiseRejectBlock)reject)
++ (void)applyIconName:(NSString *)iconName
+             resolver:(RCTPromiseResolveBlock)resolve
+             rejecter:(RCTPromiseRejectBlock)reject
 {
     dispatch_async(dispatch_get_main_queue(), ^{
         if (![UIApplication.sharedApplication supportsAlternateIcons]) {
@@ -69,21 +83,28 @@ RCT_EXPORT_METHOD(changeIcon:(NSString *)iconName
             return;
         }
 
+        sCurrentRequestToken += 1;
+        NSUInteger token = sCurrentRequestToken;
         NSString *targetIcon = isDefaultTarget ? nil : trimmedName;
-        [DynamicAppIcon setIconName:targetIcon attempt:1 resolver:resolve rejecter:reject];
+        [DynamicAppIcon setIconName:targetIcon token:token attempt:1 resolver:resolve rejecter:reject];
     });
+}
+
+RCT_EXPORT_METHOD(changeIcon:(NSString *)iconName
+                  resolve:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
+{
+    [DynamicAppIcon applyIconName:iconName resolver:resolve rejecter:reject];
 }
 
 RCT_EXPORT_METHOD(restoreDefaultIcon:(RCTPromiseResolveBlock)resolve
-                  rejecter:(RCTPromiseRejectBlock)reject)
+                  reject:(RCTPromiseRejectBlock)reject)
 {
-    dispatch_async(dispatch_get_main_queue(), ^{
-        [DynamicAppIcon setIconName:nil attempt:1 resolver:resolve rejecter:reject];
-    });
+    [DynamicAppIcon applyIconName:@"Default" resolver:resolve rejecter:reject];
 }
 
 RCT_EXPORT_METHOD(getCurrentIcon:(RCTPromiseResolveBlock)resolve
-                  rejecter:(RCTPromiseRejectBlock)reject)
+                  reject:(RCTPromiseRejectBlock)reject)
 {
     dispatch_async(dispatch_get_main_queue(), ^{
         NSString *icon = UIApplication.sharedApplication.alternateIconName;
@@ -92,16 +113,24 @@ RCT_EXPORT_METHOD(getCurrentIcon:(RCTPromiseResolveBlock)resolve
 }
 
 RCT_EXPORT_METHOD(showSplash:(NSString *)configStr
-                  resolver:(RCTPromiseResolveBlock)resolve
-                  rejecter:(RCTPromiseRejectBlock)reject)
+                  resolve:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
 {
     resolve(nil);
 }
 
 RCT_EXPORT_METHOD(hideSplash:(RCTPromiseResolveBlock)resolve
-                  rejecter:(RCTPromiseRejectBlock)reject)
+                  reject:(RCTPromiseRejectBlock)reject)
 {
     resolve(nil);
 }
+
+#ifdef RCT_NEW_ARCH_ENABLED
+- (std::shared_ptr<facebook::react::TurboModule>)getTurboModule:
+    (const facebook::react::ObjCTurboModule::InitParams &)params
+{
+    return std::make_shared<facebook::react::NativeDynamicAppIconSpecJSI>(params);
+}
+#endif
 
 @end

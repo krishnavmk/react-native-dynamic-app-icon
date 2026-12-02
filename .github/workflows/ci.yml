@@ -14,19 +14,32 @@ jobs:
   lint-and-test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v4
 
       - name: Setup Node.js
-        uses: actions/setup-node@v3
+        uses: actions/setup-node@v4
         with:
-          node-version: '18'
+          node-version: '20'
           cache: 'npm'
 
       - name: Install dependencies
-        run: npm install
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint --workspace=packages/library
 
       - name: Typecheck
         run: npm run typecheck --workspace=packages/library
+
+      - name: Build library and plugin
+        run: npm run build --workspace=packages/library
+
+      - name: Verify npm pack contents
+        run: |
+          PACK_LIST=$(npm pack --workspace=packages/library --dry-run)
+          echo "$PACK_LIST" | grep -q "app.plugin.js"
+          echo "$PACK_LIST" | grep -q "plugin/build/index.js"
+          echo "$PACK_LIST" | grep -q "react-native.config.js"
 
       - name: Run Jest Tests
         run: npm test --workspace=packages/library
@@ -34,16 +47,18 @@ jobs:
   build-android:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v3
-      - uses: actions/setup-node@v3
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
-          node-version: '18'
+          node-version: '20'
           cache: 'npm'
       - name: Install dependencies
-        run: npm install
+        run: npm ci
+      - name: Build library and plugin
+        run: npm run build --workspace=packages/library
       - name: Prebuild example
-        run: cd example && npx expo prebuild -p android
-      - uses: actions/setup-java@v3
+        run: cd example && npx expo prebuild -p android --no-install
+      - uses: actions/setup-java@v4
         with:
           distribution: 'zulu'
           java-version: '17'
@@ -55,17 +70,23 @@ jobs:
   build-ios:
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v3
-      - uses: actions/setup-node@v3
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
-          node-version: '18'
+          node-version: '20'
           cache: 'npm'
       - name: Install dependencies
-        run: npm install
+        run: npm ci
+      - name: Build library and plugin
+        run: npm run build --workspace=packages/library
       - name: Prebuild example (iOS)
-        run: cd example && npx expo prebuild -p ios
+        run: cd example && npx expo prebuild -p ios --no-install
       - name: Install CocoaPods
         run: cd example/ios && pod install
+      - name: Build iOS Simulator
+        run: |
+          cd example/ios
+          xcodebuild -workspace Example.xcworkspace -scheme Example -configuration Debug -sdk iphonesimulator CODE_SIGNING_ALLOWED=NO build
 
   publish:
     needs: [lint-and-test, build-android, build-ios]
@@ -73,17 +94,15 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      id-token: write # Required for NPM Trusted Publishing
+      id-token: write
     steps:
-      - uses: actions/checkout@v3
-      - uses: actions/setup-node@v3
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
-          node-version: '18'
+          node-version: '20'
           registry-url: 'https://registry.npmjs.org'
-      
       - run: npm ci
       - run: npm run build --workspace=packages/library
-      
       - name: Publish to NPM (with Provenance)
         run: npm publish --workspace=packages/library --access public --provenance
         env:

@@ -1,9 +1,45 @@
 import { BrandConfig, AssetDownloadResult } from './types';
 import { Storage } from './Storage';
 
+const DEFAULT_TIMEOUT_MS = 15_000;
+const MAX_ASSET_BYTES = 10 * 1024 * 1024; // 10 MB
+
+function assertValidHttpsUrl(rawUrl: string): URL {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error(`Invalid URL: ${rawUrl}`);
+  }
+  if (parsed.protocol !== 'https:') {
+    throw new Error(`Only HTTPS URLs are allowed for remote branding assets: ${rawUrl}`);
+  }
+  return parsed;
+}
+
+function isValidBrandConfig(value: unknown): value is BrandConfig {
+  if (!value || typeof value !== 'object') {
+    return false;
+  }
+  const obj = value as Record<string, unknown>;
+  if (typeof obj.id !== 'string' || typeof obj.appName !== 'string') {
+    return false;
+  }
+  if (!obj.theme || typeof obj.theme !== 'object') {
+    return false;
+  }
+  const theme = obj.theme as Record<string, unknown>;
+  return (
+    typeof theme.primaryColor === 'string' &&
+    typeof theme.secondaryColor === 'string' &&
+    typeof theme.backgroundColor === 'string' &&
+    typeof theme.textColor === 'string'
+  );
+}
+
 export class AppIconManager {
   private static currentBrand: BrandConfig | null = null;
-  private static readonly STORAGE_KEY = '@active_brand_config';
+  private static readonly STORAGE_KEY = '@krishnavm/dynamic_app_icon/active_brand_config';
 
   static async setBrand(_brandId: string, config: BrandConfig): Promise<void> {
     this.currentBrand = config;
@@ -14,14 +50,27 @@ export class AppIconManager {
     url: string,
     headers?: Record<string, string>
   ): Promise<BrandConfig> {
+    assertValidHttpsUrl(url);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), DEFAULT_TIMEOUT_MS);
+
     try {
-      const response = await fetch(url, { headers });
-      if (!response.ok) throw new Error(`HTTP ${response.status}: ${response.statusText}`);
-      const config: BrandConfig = await response.json();
+      const response = await fetch(url, { headers, signal: controller.signal });
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+      }
+      const config: unknown = await response.json();
+      if (!isValidBrandConfig(config)) {
+        throw new Error('Remote brand response failed BrandConfig schema validation.');
+      }
       return config;
     } catch (error) {
-      console.error('[AppIconManager] Failed to fetch remote config:', error);
+      if (typeof __DEV__ !== 'undefined' && __DEV__) {
+        console.error('[AppIconManager] Failed to fetch remote config:', error);
+      }
       throw error;
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -29,9 +78,16 @@ export class AppIconManager {
     const saved = await Storage.getItem(this.STORAGE_KEY);
     if (saved) {
       try {
-        this.currentBrand = JSON.parse(saved);
+        const parsed: unknown = JSON.parse(saved);
+        if (isValidBrandConfig(parsed)) {
+          this.currentBrand = parsed;
+        } else {
+          await Storage.removeItem(this.STORAGE_KEY);
+        }
       } catch {
-        console.warn('[AppIconManager] Stored brand config was corrupt — clearing.');
+        if (typeof __DEV__ !== 'undefined' && __DEV__) {
+          console.warn('[AppIconManager] Stored brand config was corrupt — clearing.');
+        }
         await Storage.removeItem(this.STORAGE_KEY);
       }
     }
@@ -47,12 +103,13 @@ export class AppIconManager {
   }
 
   /**
-   * Downloads remote asset URLs to the app's cache directory.
+   * Downloads remote HTTPS asset URLs to the app's cache directory.
    */
   static async downloadAssets(urls: string[]): Promise<AssetDownloadResult[]> {
     return Promise.all(
       urls.map(async (url): Promise<AssetDownloadResult> => {
         try {
+          assertValidHttpsUrl(url);
           const api = tryGetExpoFileSystem();
           if (api) {
             const { File, Paths, Directory } = api;
@@ -63,15 +120,26 @@ export class AppIconManager {
             return { success: true, filePath: downloaded.uri };
           }
 
-          // Fallback: validate reachability via fetch (no persistence)
-          const res = await fetch(url);
-          if (!res.ok) {
-            return { success: false, error: `HTTP ${res.status} fetching ${url}` };
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), DEFAULT_TIMEOUT_MS);
+          try {
+            const res = await fetch(url, { signal: controller.signal });
+            if (!res.ok) {
+              return { success: false, error: `HTTP ${res.status} fetching ${url}` };
+            }
+            const contentLength = res.headers?.get?.('content-length');
+            if (contentLength && Number(contentLength) > MAX_ASSET_BYTES) {
+              return {
+                success: false,
+                error: `Asset exceeds maximum allowed size (${MAX_ASSET_BYTES} bytes): ${url}`,
+              };
+            }
+            return { success: true, filePath: url };
+          } finally {
+            clearTimeout(timer);
           }
-          return { success: true, filePath: url };
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
-          console.warn(`[AppIconManager] Failed to download asset: ${url}`, message);
           return { success: false, error: message };
         }
       })
@@ -81,7 +149,7 @@ export class AppIconManager {
   static async prefetchAssets(urls: string[]): Promise<void> {
     const results = await this.downloadAssets(urls);
     const failed = results.filter((r) => !r.success);
-    if (failed.length > 0) {
+    if (failed.length > 0 && typeof __DEV__ !== 'undefined' && __DEV__) {
       console.warn(
         `[AppIconManager] ${failed.length}/${urls.length} assets failed to prefetch.`,
         failed.map((r) => r.error)
@@ -115,8 +183,9 @@ function tryGetExpoFileSystem(): {
       Paths: { cache: string };
       Directory: new (base: string, name: string) => { [key: string]: unknown };
     };
-    const _ = Paths.cache;
-    void _;
+    if (!Paths || !Paths.cache) {
+      return null;
+    }
     return { File, Paths, Directory };
   } catch {
     return null;

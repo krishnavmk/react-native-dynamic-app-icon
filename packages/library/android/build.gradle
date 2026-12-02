@@ -1,5 +1,5 @@
 buildscript {
-    ext.safeExtGet = {prop, fallback ->
+    ext.safeExtGet = { prop, fallback ->
         rootProject.ext.has(prop) ? rootProject.ext.get(prop) : fallback
     }
     repositories {
@@ -12,17 +12,29 @@ buildscript {
     }
 }
 
+def isNewArchitectureEnabled() {
+    return rootProject.hasProperty("newArchEnabled") && rootProject.getProperty("newArchEnabled") == "true"
+}
+
 apply plugin: 'com.android.library'
 apply plugin: 'kotlin-android'
 
+if (isNewArchitectureEnabled()) {
+    apply plugin: 'com.facebook.react'
+}
+
 android {
-    compileSdkVersion safeExtGet('compileSdkVersion', 34)
+    compileSdk safeExtGet('compileSdkVersion', 35)
     namespace "com.dynamicappicon"
 
     defaultConfig {
-        minSdkVersion safeExtGet('minSdkVersion', 21)
-        targetSdkVersion safeExtGet('targetSdkVersion', 34)
-        buildConfigField("boolean", "IS_NEW_ARCHITECTURE_ENABLED", "true")
+        minSdk safeExtGet('minSdkVersion', 24)
+        targetSdk safeExtGet('targetSdkVersion', 35)
+        buildConfigField("boolean", "IS_NEW_ARCHITECTURE_ENABLED", isNewArchitectureEnabled().toString())
+    }
+
+    buildFeatures {
+        buildConfig true
     }
 
     buildTypes {
@@ -36,6 +48,14 @@ android {
     }
     kotlinOptions {
         jvmTarget = "17"
+    }
+
+    sourceSets {
+        main {
+            if (!isNewArchitectureEnabled()) {
+                java.srcDirs += ['src/oldarch/java']
+            }
+        }
     }
 }
 

@@ -9,3 +9,5 @@ packages/*/android/build/
 packages/*/ios/build/
 packages/*/plugin/build/
 packages/library/android/build-*/
+packages/library/android/.gradle/
+website/.docusaurus/

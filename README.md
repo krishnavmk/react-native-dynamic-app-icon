@@ -23,10 +23,13 @@
 
 ```bash
 # npm
-npm install @krishnavm/react-native-dynamic-app-icon @react-native-async-storage/async-storage expo-asset expo-file-system
+npm install @krishnavm/react-native-dynamic-app-icon @react-native-async-storage/async-storage
 
 # yarn
-yarn add @krishnavm/react-native-dynamic-app-icon @react-native-async-storage/async-storage expo-asset expo-file-system
+yarn add @krishnavm/react-native-dynamic-app-icon @react-native-async-storage/async-storage
+
+# Optional (only if downloading remote splash/brand assets in Expo)
+npm install expo-file-system
 
 # iOS pod install
 cd ios && pod install

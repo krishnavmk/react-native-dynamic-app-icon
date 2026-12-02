@@ -16,7 +16,7 @@ module.exports = {
   // Mock native modules that can't run in a Node test environment
   moduleNameMapper: {
     '@react-native-async-storage/async-storage': '<rootDir>/src/__mocks__/@react-native-async-storage/async-storage.ts',
-    './NativeDynamicBranding': '<rootDir>/src/__mocks__/NativeDynamicBranding.ts',
-    '../NativeDynamicBranding': '<rootDir>/src/__mocks__/NativeDynamicBranding.ts',
+    './NativeDynamicAppIcon': '<rootDir>/src/__mocks__/NativeDynamicAppIcon.ts',
+    '../NativeDynamicAppIcon': '<rootDir>/src/__mocks__/NativeDynamicAppIcon.ts',
   },
 };

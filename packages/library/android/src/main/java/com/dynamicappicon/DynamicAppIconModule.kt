@@ -1,131 +1,170 @@
 package com.dynamicappicon
 
 import android.content.ComponentName
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
-import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.module.annotations.ReactModule
-import com.facebook.react.turbomodule.core.interfaces.TurboModule
 
-@ReactModule(name = NativeDynamicAppIconSpec.NAME)
+@ReactModule(name = DynamicAppIconModule.NAME)
 class DynamicAppIconModule(private val reactContext: ReactApplicationContext) :
-    ReactContextBaseJavaModule(reactContext) {
+    NativeDynamicAppIconSpec(reactContext) {
 
-    override fun getName(): String = NativeDynamicAppIconSpec.NAME
+    override fun getName(): String = NAME
 
     @ReactMethod
-    fun changeIcon(iconName: String, promise: Promise) {
-        try {
-            val packageName = reactContext.packageName
-            val pm = reactContext.packageManager
+    override fun changeIcon(iconName: String, promise: Promise) {
+        synchronized(LOCK) {
+            try {
+                val packageName = reactContext.packageName
+                val pm = reactContext.packageManager
 
-            val normalizedTarget = iconName.trim().lowercase()
-            val isDefaultTarget = normalizedTarget == "default" || normalizedTarget.isEmpty()
+                val normalizedTarget = iconName.trim().lowercase()
+                val isDefaultTarget = normalizedTarget == "default" || normalizedTarget.isEmpty()
 
-            val components = getAllActivityComponents(pm, packageName)
+                val managedAliases = getManagedAliasComponents(pm, packageName)
 
-            if (components.isEmpty()) {
-                promise.reject("ICON_CHANGE_FAILED", "No activity components found in package manifest.")
-                return
-            }
-
-            val aliasComponents = components.filter { component ->
-                val className = component.className
-                className != "$packageName.MainActivity" &&
-                !className.endsWith(".MainActivity") &&
-                className.contains("MainActivity")
-            }
-
-            val targetComponent = aliasComponents.find { component ->
-                val className = component.className
-                val isDefaultAlias = className.endsWith(".MainActivityDefault", ignoreCase = true)
-
-                if (isDefaultTarget) {
-                    isDefaultAlias
-                } else {
-                    className.endsWith("MainActivity$normalizedTarget", ignoreCase = true) ||
-                    className.endsWith("MainActivity_$normalizedTarget", ignoreCase = true) ||
-                    className.endsWith(".$normalizedTarget", ignoreCase = true)
+                if (managedAliases.isEmpty()) {
+                    promise.reject(
+                        "ICON_CHANGE_FAILED",
+                        "No managed activity-alias components found in package manifest."
+                    )
+                    return
                 }
-            }
 
-            if (targetComponent == null) {
-                promise.reject(
-                    "ICON_NOT_FOUND",
-                    "Activity alias for icon '$iconName' was not found in AndroidManifest.xml"
-                )
-                return
-            }
+                val targetAlias = managedAliases.find { alias ->
+                    if (isDefaultTarget) {
+                        alias.canonicalName.equals("default", ignoreCase = true) ||
+                            alias.component.className.endsWith(".MainActivityDefault", ignoreCase = true)
+                    } else {
+                        alias.canonicalName.equals(normalizedTarget, ignoreCase = true) ||
+                            alias.component.className.endsWith("MainActivity$normalizedTarget", ignoreCase = true) ||
+                            alias.component.className.endsWith("MainActivity_$normalizedTarget", ignoreCase = true)
+                    }
+                }
 
-            // Enable the target launcher entry first. Disabling the current alias before
-            // enabling the next one causes some launchers to keep the stale icon.
-            pm.setComponentEnabledSetting(
-                targetComponent,
-                PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
-                PackageManager.DONT_KILL_APP
-            )
+                if (targetAlias == null) {
+                    promise.reject(
+                        "ICON_NOT_FOUND",
+                        "Activity alias for icon '$iconName' was not found in AndroidManifest.xml"
+                    )
+                    return
+                }
 
-            aliasComponents.forEach { component ->
-                if (component != targetComponent) {
+                // Short-circuit if target is already the sole enabled managed alias
+                val alreadyOnlyActive = managedAliases.all { alias ->
+                    val enabled = isComponentEffectivelyEnabled(pm, alias.component, alias.activityInfo)
+                    if (alias.component == targetAlias.component) enabled else !enabled
+                }
+                if (alreadyOnlyActive) {
+                    promise.resolve(true)
+                    return
+                }
+
+                // Record previous states for rollback on partial failure
+                val previousStates = managedAliases.associate { alias ->
+                    alias.component to pm.getComponentEnabledSetting(alias.component)
+                }
+
+                val modified = mutableListOf<ComponentName>()
+                try {
+                    // Enable the target launcher entry first so there is never zero launcher entries
                     pm.setComponentEnabledSetting(
-                        component,
-                        PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                        targetAlias.component,
+                        PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
                         PackageManager.DONT_KILL_APP
                     )
-                }
-            }
+                    modified.add(targetAlias.component)
 
-            promise.resolve(true)
-        } catch (e: Exception) {
-            promise.reject("ICON_CHANGE_FAILED", e.message, e)
+                    for (alias in managedAliases) {
+                        if (alias.component != targetAlias.component) {
+                            pm.setComponentEnabledSetting(
+                                alias.component,
+                                PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                                PackageManager.DONT_KILL_APP
+                            )
+                            modified.add(alias.component)
+                        }
+                    }
+                } catch (inner: Exception) {
+                    // Rollback any modified components in reverse order
+                    for (component in modified.asReversed()) {
+                        val prevState = previousStates[component] ?: continue
+                        try {
+                            pm.setComponentEnabledSetting(
+                                component,
+                                prevState,
+                                PackageManager.DONT_KILL_APP
+                            )
+                        } catch (_: Exception) {
+                            // Best-effort rollback
+                        }
+                    }
+                    throw inner
+                }
+
+                promise.resolve(true)
+            } catch (e: Exception) {
+                promise.reject("ICON_CHANGE_FAILED", e.message, e)
+            }
         }
     }
 
     @ReactMethod
-    fun restoreDefaultIcon(promise: Promise) {
+    override fun restoreDefaultIcon(promise: Promise) {
         changeIcon("Default", promise)
     }
 
     @ReactMethod
-    fun getCurrentIcon(promise: Promise) {
-        try {
-            val pm = reactContext.packageManager
-            val packageName = reactContext.packageName
-            val components = getAllActivityComponents(pm, packageName)
+    override fun getCurrentIcon(promise: Promise) {
+        synchronized(LOCK) {
+            try {
+                val pm = reactContext.packageManager
+                val packageName = reactContext.packageName
+                val managedAliases = getManagedAliasComponents(pm, packageName)
 
-            for (component in components) {
-                val className = component.className
-
-                // Skip host MainActivity
-                if (className == "$packageName.MainActivity" || className.endsWith(".MainActivity")) {
-                    continue
-                }
-
-                if (!className.contains("MainActivity")) {
-                    continue
-                }
-
-                val state = pm.getComponentEnabledSetting(component)
-                if (state == PackageManager.COMPONENT_ENABLED_STATE_ENABLED) {
-                    val namePart = className.substringAfterLast("MainActivity", "")
-                    if (namePart.isNotEmpty() && !namePart.equals("Default", ignoreCase = true)) {
-                        promise.resolve(namePart)
-                        return
+                for (alias in managedAliases) {
+                    if (isComponentEffectivelyEnabled(pm, alias.component, alias.activityInfo)) {
+                        val name = alias.canonicalName
+                        if (name.isNotEmpty() && !name.equals("default", ignoreCase = true)) {
+                            promise.resolve(name)
+                            return
+                        }
                     }
                 }
-            }
 
-            promise.resolve("Default")
-        } catch (e: Exception) {
-            promise.reject("GET_ICON_FAILED", e.message, e)
+                promise.resolve("Default")
+            } catch (e: Exception) {
+                promise.reject("GET_ICON_FAILED", e.message, e)
+            }
         }
     }
 
-    private fun getAllActivityComponents(pm: PackageManager, packageName: String): List<ComponentName> {
+    @ReactMethod
+    override fun showSplash(configStr: String, promise: Promise) {
+        promise.resolve(null)
+    }
+
+    @ReactMethod
+    override fun hideSplash(promise: Promise) {
+        promise.resolve(null)
+    }
+
+    private data class ManagedAlias(
+        val component: ComponentName,
+        val activityInfo: ActivityInfo,
+        val canonicalName: String
+    )
+
+    private fun getManagedAliasComponents(
+        pm: PackageManager,
+        packageName: String
+    ): List<ManagedAlias> {
         val flags = PackageManager.GET_ACTIVITIES or
-                    PackageManager.GET_DISABLED_COMPONENTS
+            PackageManager.GET_DISABLED_COMPONENTS or
+            PackageManager.GET_META_DATA
 
         val packageInfo = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
             pm.getPackageInfo(
@@ -138,16 +177,56 @@ class DynamicAppIconModule(private val reactContext: ReactApplicationContext) :
         }
 
         val activities = packageInfo.activities ?: return emptyList()
-        return activities.map { ComponentName(packageName, it.name) }
+        return activities.mapNotNull { activityInfo ->
+            // CRITICAL SAFETY GUARD: Only <activity-alias> entries have targetActivity != null.
+            // Real <activity> components (e.g. MainActivity, MainActivitySettings) must NEVER be modified.
+            if (activityInfo.targetActivity == null) {
+                return@mapNotNull null
+            }
+
+            val metaIconName = activityInfo.metaData?.getString(META_ICON_NAME)
+            val className = activityInfo.name
+
+            val canonicalName = when {
+                !metaIconName.isNullOrBlank() -> metaIconName.trim()
+                className.endsWith(".MainActivityDefault", ignoreCase = true) -> "Default"
+                className.contains("MainActivity") &&
+                    className != "$packageName.MainActivity" &&
+                    !className.endsWith(".MainActivity") -> {
+                    className.substringAfterLast("MainActivity", "").trimStart('_')
+                }
+                else -> return@mapNotNull null
+            }
+
+            if (canonicalName.isEmpty()) {
+                return@mapNotNull null
+            }
+
+            ManagedAlias(
+                component = ComponentName(packageName, className),
+                activityInfo = activityInfo,
+                canonicalName = canonicalName
+            )
+        }
     }
 
-    @ReactMethod
-    fun showSplash(configStr: String, promise: Promise) {
-        promise.resolve(null)
+    private fun isComponentEffectivelyEnabled(
+        pm: PackageManager,
+        component: ComponentName,
+        activityInfo: ActivityInfo
+    ): Boolean {
+        return when (pm.getComponentEnabledSetting(component)) {
+            PackageManager.COMPONENT_ENABLED_STATE_ENABLED -> true
+            PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+            PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER,
+            PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED -> false
+            else -> activityInfo.enabled
+        }
     }
 
-    @ReactMethod
-    fun hideSplash(promise: Promise) {
-        promise.resolve(null)
+    companion object {
+        const val NAME = "DynamicAppIcon"
+        const val META_ICON_NAME = "com.dynamicappicon.ICON_NAME"
+        private val LOCK = Any()
     }
 }

@@ -1,5 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Animated, StyleSheet, Image, Text, Easing } from 'react-native';
+import {
+  AccessibilityInfo,
+  Animated,
+  BackHandler,
+  Dimensions,
+  Easing,
+  Image,
+  StyleSheet,
+  Text,
+} from 'react-native';
 import { SplashConfig } from '../types';
 
 interface DynamicSplashScreenProps {
@@ -19,54 +28,115 @@ export const DynamicSplashScreen: React.FC<DynamicSplashScreenProps> = ({
 }) => {
   const opacity = useRef(new Animated.Value(1)).current;
   const scale = useRef(new Animated.Value(1)).current;
-  // Track whether the fade-out animation has completed so we can unmount safely
-  const [hidden, setHidden] = useState(false);
+  const translateY = useRef(new Animated.Value(0)).current;
+  const [hidden, setHidden] = useState(!visible);
+  const [reduceMotion, setReduceMotion] = useState(false);
+
+  useEffect(() => {
+    let mounted = true;
+    AccessibilityInfo.isReduceMotionEnabled()
+      .then((enabled) => {
+        if (mounted) {
+          setReduceMotion(enabled);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      mounted = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!visible) {
-      Animated.timing(opacity, {
-        toValue: 0,
-        duration: 500,
-        useNativeDriver: true,
-        easing: Easing.inOut(Easing.ease),
-      }).start(({ finished }) => {
+      return undefined;
+    }
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => true);
+    return () => subscription.remove();
+  }, [visible]);
+
+  useEffect(() => {
+    if (!visible) {
+      const animationType = reduceMotion ? 'none' : config.animation ?? 'fade';
+
+      if (animationType === 'none') {
+        opacity.setValue(0);
+        setHidden(true);
+        onAnimationComplete?.();
+        return undefined;
+      }
+
+      const screenHeight = Dimensions.get('window').height || 800;
+      const animations: Animated.CompositeAnimation[] = [
+        Animated.timing(opacity, {
+          toValue: 0,
+          duration: 450,
+          useNativeDriver: true,
+          easing: Easing.inOut(Easing.ease),
+        }),
+      ];
+
+      if (animationType === 'scale') {
+        animations.push(
+          Animated.timing(scale, {
+            toValue: 1.15,
+            duration: 450,
+            useNativeDriver: true,
+            easing: Easing.out(Easing.ease),
+          })
+        );
+      } else if (animationType === 'slide') {
+        animations.push(
+          Animated.timing(translateY, {
+            toValue: -screenHeight,
+            duration: 450,
+            useNativeDriver: true,
+            easing: Easing.in(Easing.cubic),
+          })
+        );
+      }
+
+      const composite = Animated.parallel(animations);
+      composite.start(({ finished }) => {
         if (finished) {
           setHidden(true);
           onAnimationComplete?.();
         }
       });
-    } else {
-      // Reset when becoming visible again
-      opacity.setValue(1);
-      setHidden(false);
-    }
-  }, [visible, opacity, onAnimationComplete]);
 
-  useEffect(() => {
-    if (config.animation === 'scale') {
-      Animated.timing(scale, {
-        toValue: 1.2,
-        duration: 2000,
-        useNativeDriver: true,
-      }).start();
+      return () => {
+        composite.stop();
+      };
     }
-  }, [config.animation, scale]);
 
-  if (hidden) return null;
+    opacity.setValue(1);
+    scale.setValue(1);
+    translateY.setValue(0);
+    setHidden(false);
+    return undefined;
+  }, [visible, config.animation, reduceMotion, opacity, scale, translateY, onAnimationComplete]);
+
+  if (hidden) {
+    return null;
+  }
 
   return (
     <AnimatedView
       style={[
         StyleSheet.absoluteFill,
         styles.container,
-        { backgroundColor: config.background || '#ffffff', opacity },
+        {
+          backgroundColor: config.background || '#ffffff',
+          opacity,
+          transform: [{ translateY }],
+        },
       ]}
       pointerEvents={visible ? 'auto' : 'none'}
+      accessibilityViewIsModal={visible}
     >
       <AnimatedView style={[styles.content, { transform: [{ scale }] }]}>
         {config.logo && (
           <RNImage
-            source={typeof config.logo === 'number' ? config.logo : { uri: config.logo }}
+            source={typeof config.logo === 'string' ? { uri: config.logo } : config.logo}
             style={styles.logo}
             resizeMode="contain"
           />
@@ -94,6 +164,7 @@ const styles = StyleSheet.create({
   },
   content: {
     alignItems: 'center',
+    paddingHorizontal: 24,
   },
   logo: {
     width: 150,
@@ -105,10 +176,12 @@ const styles = StyleSheet.create({
     fontWeight: 'bold',
     color: '#000000',
     marginBottom: 8,
+    textAlign: 'center',
   },
   subtitle: {
     fontSize: 16,
     color: '#666666',
+    textAlign: 'center',
   },
   textDark: {
     color: '#ffffff',
